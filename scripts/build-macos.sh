@@ -12,14 +12,15 @@ rm -rf "$VENV" "$RELEASE"
 "$PYTHON" -m venv "$VENV"
 source "$VENV/bin/activate"
 python -m pip install --upgrade pip
-python -m pip install . pyinstaller
+python -m pip install . pyinstaller==6.21.0
 
 # macOS requires ICNS rather than the Windows ICO container.
 python - <<'PY'
 from pathlib import Path
 from PIL import Image
 source = Path("resources/images/fronda.ico")
-target = Path("resources/images/fronda.icns")
+target = Path("build-macos/fronda.icns")
+target.parent.mkdir(exist_ok=True)
 image = Image.open(source).convert("RGBA")
 image.save(target, format="ICNS", sizes=[(16, 16), (32, 32), (64, 64), (128, 128), (256, 256), (512, 512), (1024, 1024)])
 PY
@@ -28,7 +29,7 @@ python -m PyInstaller \
   --noconfirm --clean --windowed \
   --target-architecture arm64 \
   --osx-bundle-identifier ru.fronda.covermaker \
-  --icon "$ROOT/resources/images/fronda.icns" \
+  --icon "$ROOT/build-macos/fronda.icns" \
   --name "$APP_NAME" \
   --paths "$ROOT/src" \
   --add-data "$ROOT/qml:qml" \

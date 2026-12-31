@@ -12,3 +12,6 @@ release-macos/
 *.png
 !resources/images/fronda_logo.png
 !resources/images/mascot_success.png
+
+*.egg-info/
+.build-*/

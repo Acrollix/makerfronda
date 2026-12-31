@@ -12,6 +12,48 @@ from .paths import resource_path
 from .template import Rect, TemplateProfile
 
 
+RELEASE_GROUPS = {
+    "Основное": {
+        "Episode": "Эпизод", "Film": "Фильм", "Special": "Спешл",
+        "Series": "Серия", "Season": "Сезон", "Part": "Часть", "Chapter": "Глава",
+        "Issue": "Выпуск", "Finale": "Финал", "Custom": "Свой вариант",
+    },
+    "Аниме": {
+        key: key for key in ("OVA", "ONA", "OAD", "OAV", "TV", "TV Short", "TV Special",
+                            "SP", "SPECIAL", "Movie", "Web", "Web Special", "Picture Drama")
+    },
+    "Сюжет и дополнения": {
+        "TVSpecial": "ТВ-спешл", "Pilot": "Пилот", "Recap": "Рекап", "Extra": "Экстра",
+        "Bonus": "Бонус", "SpinOff": "Спин-офф", "Prologue": "Пролог", "Epilogue": "Эпилог",
+        "Prequel": "Приквел", "Sequel": "Сиквел", "SideStory": "Побочная история",
+        "Arc": "Арка", "Compilation": "Сборник", "Digest": "Дайджест", "Behind": "За кадром",
+    },
+    "Промо и музыка": {
+        "Trailer": "Трейлер", "Teaser": "Тизер", "Preview": "Превью", "Promo": "Промо",
+        "Opening": "Опенинг", "Ending": "Эндинг", "MusicVideo": "Клип",
+        **{key: key for key in ("PV", "CM", "OP", "ED", "NCOP", "NCED", "MV", "AMV", "OST")},
+    },
+    "Кино и другие форматы": {
+        "Short": "Короткометражка", "Full": "Полный метр", "LiveAction": "Лайв-экшен",
+        "Drama": "Дорама", "Donghua": "Дунхуа", "Cartoon": "Мультфильм",
+        "Documentary": "Документалка", "Mini": "Мини-сериал", "Show": "Шоу",
+        "Interview": "Интервью", "Podcast": "Подкаст", "Review": "Обзор", "Stream": "Стрим",
+    },
+}
+RELEASE_TYPES = {key: label for group in RELEASE_GROUPS.values() for key, label in group.items()}
+
+
+def release_caption(kind: str, episode: int, numbered: bool = False, custom: str = "") -> str:
+    label = RELEASE_TYPES[kind]
+    if kind == "Custom":
+        label = " ".join(custom[:32].split()) or "Выпуск"
+        if "{n}" in label:
+            return " ".join(label.replace("{n}", str(episode) if numbered else "").split()) or "Выпуск"
+    if kind == "Episode" or (kind != "Film" and numbered):
+        return f"{label} {episode}"
+    return label
+
+
 class RenderError(RuntimeError):
     pass
 
@@ -23,6 +65,12 @@ class RenderRequest:
     image: Image.Image
     title_alignment: str = "left"
     release_type: str = "Episode"
+    numbered: bool = False
+    custom: str = ""
+
+    @property
+    def caption(self) -> str:
+        return release_caption(self.release_type, self.episode, self.numbered, self.custom)
 
 
 def _cover_fit(source: Image.Image, rect: Rect) -> Image.Image:
@@ -100,7 +148,7 @@ class CoverRenderer:
         # The extracted ornament layer contains the solid red episode plate.
         # Text must be painted last or that plate hides it completely.
         self._draw_title(canvas, request.title.strip(), request.title_alignment)
-        self._draw_episode(canvas, request.episode, request.release_type)
+        self._draw_episode(canvas, request.episode, request.caption.upper())
         return canvas
 
     def _draw_title(self, canvas: Image.Image, text: str, alignment: str) -> None:
@@ -122,21 +170,27 @@ class CoverRenderer:
             draw.text((x, visible_y - sample_box[1]), line, font=font, fill=(0, 0, 0, 255), stroke_width=0)
             visible_y += line_height
 
-    def _draw_episode(self, canvas: Image.Image, episode: int, release_type: str) -> None:
+    def _draw_episode(self, canvas: Image.Image, episode: int, label: str) -> None:
         if episode < 0:
             raise RenderError("Номер серии не может быть отрицательным.")
         # The PSD text bounds only cover the original lettering, not the full
         # red plate. Use the plate geometry so "ЭПИЗОД 1" and "ЭПИЗОД 99" are
         # both optically centred and legible.
         plate = self.profile.episode_plate
-        label = "ФИЛЬМ" if release_type == "Film" else f"ЭПИЗОД {episode}"
         font_path = resource_path("fonts", "CASCADIACODE.ttf")
-        font = _font(font_path, 108, variation=700)
-        while font.getlength(label) > plate.width - 42 and font.size > 42:
-            font = _font(font_path, font.size - 2, variation=700)
         draw = ImageDraw.Draw(canvas)
-        box = draw.textbbox((0, 0), label, font=font)
-        x = plate.left + (plate.width - round(font.getlength(label))) // 2
+        size = 108
+        while True:
+            font = _font(font_path, size, variation=700)
+            box = draw.textbbox((0, 0), label, font=font)
+            width, height = box[2] - box[0], box[3] - box[1]
+            scale = min((plate.width - 42) / max(width, 1), (plate.height - 16) / max(height, 1))
+            if scale >= 1:
+                break
+            size = min(size - 1, int(size * scale))
+            if size < 1:
+                raise RenderError("Слишком маленькая область для подписи выпуска.")
+        x = plate.left + (plate.width - width) // 2 - box[0]
         y = plate.top + (plate.height - (box[3] - box[1])) // 2 - box[1]
         draw.text((x, y), label, font=font, fill=(255, 255, 255, 255))
 

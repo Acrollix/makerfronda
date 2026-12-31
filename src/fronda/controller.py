@@ -11,7 +11,7 @@ from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QT
 from PySide6.QtGui import QGuiApplication, QImage
 
 from .adaptive import DisplayProfile, ViewportMetrics, calculate_layout, screen_identifier
-from .rendering import CoverRenderer, RenderError, RenderRequest, safe_filename, save_png_atomic
+from .rendering import RELEASE_GROUPS, RELEASE_TYPES, release_caption, CoverRenderer, RenderError, RenderRequest, safe_filename, save_png_atomic
 from .settings import Settings, SettingsStore
 from .template import TemplateCompiler, TemplateError, TemplateProfile
 from .paths import app_data_dir, built_in_template_path, cache_dir, default_export_dir, is_macos_app_bundle_path
@@ -72,7 +72,9 @@ class AppController(QObject):
         self._last_error = ""
         self._screen_key = "current"
         self._display_profile = self.settings.display_profiles.get(self._screen_key, "Auto")
-        self._release_type = self.settings.release_type if self.settings.release_type in {"Episode", "Film"} else "Episode"
+        self._numbered = False
+        self._custom = ""
+        self._release_type = self.settings.release_type if self.settings.release_type in RELEASE_TYPES else "Episode"
         self._artwork_mode = self.settings.artwork_mode if self.settings.artwork_mode in {"Shared", "PerEpisode"} else "PerEpisode"
         self._template_mode = self.settings.template_mode if self.settings.template_mode in {"Builtin", "Custom"} else "Builtin"
         self._preview_timer = QTimer(self)
@@ -131,7 +133,7 @@ class AppController(QObject):
 
     @Property(int, notify=changed)
     def endEpisode(self) -> int:
-        return self._end_episode
+        return self._end_episode if self.numbered else self._start_episode
 
     @Property(int, notify=changed)
     def previewEpisode(self) -> int:
@@ -155,7 +157,7 @@ class AppController(QObject):
 
     @Property(bool, notify=changed)
     def readyToExport(self) -> bool:
-        return bool(not self._exporting and self.renderer and self._title.strip() and self.settings.export_path and self._start_episode <= self._end_episode and all(self._image_for_episode(episode) is not None for episode in range(self._start_episode, self._end_episode + 1)))
+        return bool(not self._exporting and self.renderer and self._title.strip() and self.settings.export_path and self._start_episode <= self._end_episode and all(self._image_for_episode(episode) is not None for episode in range(self._start_episode, self.endEpisode + 1)))
 
     @Property(bool, notify=changed)
     def exporting(self) -> bool:
@@ -183,14 +185,64 @@ class AppController(QObject):
 
     @Property(str, notify=changed)
     def releaseLabel(self) -> str:
-        return "ФИЛЬМ" if self._release_type == "Film" else "ЭПИЗОД"
+        return release_caption(self._release_type, self._preview_episode, self.numbered, self._custom).upper()
+
+    @Property("QStringList", constant=True)
+    def releaseGroups(self):
+        return list(RELEASE_GROUPS)
+
+    @Property(str, notify=changed)
+    def releaseGroup(self):
+        return next(name for name, items in RELEASE_GROUPS.items() if self._release_type in items)
+
+    @Slot(str)
+    def setReleaseGroup(self, group):
+        if group in RELEASE_GROUPS and group != self.releaseGroup:
+            self.setReleaseType(next(iter(RELEASE_GROUPS[group])))
+
+    @Property("QStringList", notify=changed)
+    def releaseKeys(self):
+        return list(RELEASE_GROUPS[self.releaseGroup])
+
+    @Property("QStringList", notify=changed)
+    def releaseNames(self):
+        return ["Серии" if key == "Episode" else RELEASE_TYPES[key] for key in self.releaseKeys]
+
+    @Property(bool, notify=changed)
+    def numbered(self):
+        return self._release_type == "Episode" or (self._release_type != "Film" and self._numbered)
+
+    @Property(str, notify=changed)
+    def customCaption(self):
+        return self._custom
+
+    @Slot(str)
+    def setCustomCaption(self, value):
+        if self._custom != value[:32]:
+            self._custom = value[:32]
+            self._save_session()
+            self.changed.emit()
+            self.updatePreview()
+
+    @Slot(bool)
+    def setNumbered(self, value):
+        if self._numbered != value:
+            self._numbered = value
+            self._refresh_release()
+
+    def _refresh_release(self):
+        if not self.numbered and self.shared_image is None:
+            self.shared_image = self.episode_images.get(self._preview_episode) or next(iter(self.episode_images.values()), None)
+        self._save_session()
+        self.changed.emit()
+        self.updatePreview()
 
     @Property(str, notify=changed)
     def artworkMode(self) -> str:
-        return self._artwork_mode
+        return self._artwork_mode if self.numbered else "Shared"
 
     def _image_for_episode(self, episode: int) -> Path | None:
-        path = self.shared_image if self._artwork_mode == "Shared" else self.episode_images.get(episode)
+        path = self.shared_image if self.artworkMode == "Shared" else self.episode_images.get(episode)
         return path if path and path.is_file() else None
 
     @staticmethod
@@ -226,7 +278,9 @@ class AppController(QObject):
             self._start_episode = max(0, int(payload.get("start_episode", 1)))
             self._end_episode = max(self._start_episode, int(payload.get("end_episode", self._start_episode)))
             self._preview_episode = min(self._end_episode, max(self._start_episode, int(payload.get("preview_episode", self._start_episode))))
-            self._release_type = payload.get("release_type", self._release_type) if payload.get("release_type") in {"Episode", "Film"} else self._release_type
+            self._numbered = payload.get("numbered") is True
+            self._custom = str(payload.get("custom_caption", ""))[:32]
+            self._release_type = payload.get("release_type", self._release_type) if payload.get("release_type") in RELEASE_TYPES else self._release_type
             self._artwork_mode = payload.get("artwork_mode", self._artwork_mode) if payload.get("artwork_mode") in {"Shared", "PerEpisode"} else self._artwork_mode
             self._template_mode = payload.get("template_mode", self._template_mode) if payload.get("template_mode") in {"Builtin", "Custom"} else self._template_mode
             if self._template_mode == "Custom":
@@ -252,6 +306,8 @@ class AppController(QObject):
             "start_episode": self._start_episode,
             "end_episode": self._end_episode,
             "preview_episode": self._preview_episode,
+            "numbered": self._numbered,
+            "custom_caption": self._custom,
             "release_type": self._release_type,
             "artwork_mode": self._artwork_mode,
             "shared_image": str(self.shared_image) if self.shared_image else "",
@@ -338,20 +394,11 @@ class AppController(QObject):
 
     @Slot(str)
     def setReleaseType(self, value: str) -> None:
-        if value in {"Episode", "Film"} and value != self._release_type:
+        if value in RELEASE_TYPES and value != self._release_type:
             self._release_type = value
-            if value == "Film":
-                # A film is a single cover with a single artwork; series-only
-                # artwork choices and extra episode copies are not applicable.
-                if self.shared_image is None:
-                    self.shared_image = self._image_for_episode(self._preview_episode) or next(iter(self.episode_images.values()), None)
-                self._artwork_mode = "Shared"
-                self._end_episode = self._start_episode
-                self._preview_episode = self._start_episode
-                self.settings.artwork_mode = "Shared"
             self.settings.release_type = value
             self._save()
-            self._save_session(); self.changed.emit(); self.updatePreview()
+            self._refresh_release()
 
     @Slot(str)
     def setArtworkMode(self, value: str) -> None:
@@ -441,7 +488,7 @@ class AppController(QObject):
             buffer.close()
             image = Image.open(io.BytesIO(bytes(raw))).convert("RGBA")
             image.load()
-            if self._artwork_mode == "Shared":
+            if self.artworkMode == "Shared":
                 previous = self.shared_image
                 self.shared_image = self._store_artwork(image, None)
                 self._discard_artwork_if_unused(previous)
@@ -452,7 +499,7 @@ class AppController(QObject):
         except Exception as exc:
             self._report_error(f"Не удалось обработать изображение: {exc}", exc)
             return
-        self._status = "Общее изображение добавлено для всех выпусков" if self._artwork_mode == "Shared" else f"Изображение добавлено для серии {self._preview_episode}"
+        self._status = "Изображение добавлено" if not self.numbered else "Общее изображение добавлено для всех выпусков" if self.artworkMode == "Shared" else f"Изображение добавлено для выпуска {self._preview_episode}"
         self.toast.emit(self._status, "success")
         self._save_session(); self.changed.emit(); self.updatePreview()
 
@@ -465,7 +512,7 @@ class AppController(QObject):
             with Image.open(source) as opened:
                 image = ImageOps.exif_transpose(opened).convert("RGBA")
                 image.load()
-                if self._artwork_mode == "Shared":
+                if self.artworkMode == "Shared":
                     previous = self.shared_image
                     self.shared_image = self._store_artwork(image, None)
                     self._discard_artwork_if_unused(previous)
@@ -474,7 +521,7 @@ class AppController(QObject):
                     self.episode_images[self._preview_episode] = self._store_artwork(image, self._preview_episode)
                     self._discard_artwork_if_unused(previous)
             self._last_error = ""
-            target = "для всех выпусков" if self._artwork_mode == "Shared" else f"для серии {self._preview_episode}"
+            target = self.releaseLabel if not self.numbered else "для всех выпусков" if self.artworkMode == "Shared" else f"для выпуска {self._preview_episode}"
             self._status = f"Изображение добавлено {target}: {source.name}"
             self.toast.emit("Изображение добавлено", "success")
         except Exception as exc:
@@ -510,13 +557,13 @@ class AppController(QObject):
         title = self._title.strip()
         episode = self._preview_episode
         alignment = self._title_alignment
-        release_type = self._release_type
+        release_type, numbered, custom = self._release_type, self.numbered, self._custom
         output = Path(self.profile.cache_path) / f"preview-{generation}.png"
 
         def render() -> tuple[int, str, str]:
             try:
                 image = self._load_artwork(artwork)
-                preview = renderer.render(RenderRequest(title, episode, image, alignment, release_type))
+                preview = renderer.render(RenderRequest(title, episode, image, alignment, release_type, numbered, custom))
                 preview.save(output, "PNG")
                 return generation, QUrl.fromLocalFile(str(output)).toString() + f"?v={output.stat().st_mtime_ns}", ""
             except Exception as exc:
@@ -550,9 +597,9 @@ class AppController(QObject):
                 missing.append("проверенный PSD-шаблон")
             if not self._title.strip():
                 missing.append("название релиза")
-            absent = [str(episode) for episode in range(self._start_episode, self._end_episode + 1) if self._image_for_episode(episode) is None]
+            absent = [str(episode) for episode in range(self._start_episode, self.endEpisode + 1) if self._image_for_episode(episode) is None]
             if absent:
-                missing.append("изображения для серий: " + ", ".join(absent[:8]) + ("…" if len(absent) > 8 else ""))
+                missing.append("изображение" if not self.numbered else "изображения для выпусков: " + ", ".join(absent[:8]) + ("…" if len(absent) > 8 else ""))
             if not self.settings.export_path:
                 missing.append("папка экспорта")
             if self._start_episode > self._end_episode:
@@ -560,12 +607,12 @@ class AppController(QObject):
             self._report_error("Нельзя создать обложки. Заполните: " + ", ".join(missing) + ".")
             return
         assert self.renderer
-        episodes = list(range(self._start_episode, self._end_episode + 1))
+        episodes = list(range(self._start_episode, self.endEpisode + 1))
         sources = {episode: self._image_for_episode(episode) for episode in episodes}
         renderer = self.renderer
         title = self._title
         alignment = self._title_alignment
-        release_type = self._release_type
+        release_type, numbered, custom = self._release_type, self.numbered, self._custom
         destination = Path(self.settings.export_path)
         overwrite = self.settings.overwrite_existing
         self._export_token += 1
@@ -587,9 +634,9 @@ class AppController(QObject):
                     source = sources[episode]
                     assert source is not None
                     image = self._load_artwork(source)
-                    rendered = renderer.render(RenderRequest(title, episode, image, alignment, release_type))
-                    suffix = "Фильм" if release_type == "Film" else f"Эпизод {episode}"
-                    filename = f"{safe_filename(title)} — {suffix}.png"
+                    request = RenderRequest(title, episode, image, alignment, release_type, numbered, custom)
+                    rendered = renderer.render(request)
+                    filename = f"{safe_filename(title)} — {safe_filename(request.caption)}.png"
                     save_png_atomic(rendered, destination / filename, overwrite)
                     completed += 1
                     self.exportProgressed.emit(token, completed, len(episodes))

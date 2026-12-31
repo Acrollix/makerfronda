@@ -18,7 +18,7 @@ ApplicationWindow {
     property real physicalDiagonal: Screen.pixelDensity > 0
                                   ? Math.sqrt(Math.pow(Screen.desktopAvailableWidth * Screen.devicePixelRatio / Screen.pixelDensity, 2) + Math.pow(Screen.desktopAvailableHeight * Screen.devicePixelRatio / Screen.pixelDensity, 2)) / 25.4
                                   : 0
-    property var layout: appController.layoutFor(width, height, contentItem.width, contentItem.height, visibility === Window.Maximized, visibility === Window.FullScreen, physicalDiagonal, Screen.devicePixelRatio)
+    property var layout: appController.layoutFor(width, height, width, height, visibility === Window.Maximized, visibility === Window.FullScreen, physicalDiagonal, Screen.devicePixelRatio)
     property bool compact: layout.layout_mode === "Compact"
     property bool medium: layout.layout_mode === "Medium"
     property bool reduced: appController.reduceMotion
@@ -277,22 +277,57 @@ onTextChanged: appController.setTitle(text) }
             }
             RowLayout {
                 Layout.fillWidth: true
-                Label { text: "Тип выпуска"; color: "#A99C89" }
-                ModeButton { text: "Серии"; active: appController.releaseType === "Episode"; Layout.fillWidth: true; onClicked: appController.setReleaseType("Episode") }
-                ModeButton { text: "Фильм"; active: appController.releaseType === "Film"; Layout.fillWidth: true; onClicked: appController.setReleaseType("Film") }
+                Label { text: "Раздел"; color: "#A99C89" }
+                ComboBox {
+                    Layout.fillWidth: true
+                    model: appController.releaseGroups
+                    currentIndex: appController.releaseGroups.indexOf(appController.releaseGroup)
+                    onActivated: appController.setReleaseGroup(currentText)
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: appController.releaseType === "Episode"
+                Label { text: "Тип выпуска"; color: "#A99C89" }
+                ComboBox {
+                    Layout.fillWidth: true
+                    model: appController.releaseNames
+                    currentIndex: appController.releaseKeys.indexOf(appController.releaseType)
+                    onActivated: appController.setReleaseType(appController.releaseKeys[currentIndex])
+                }
+            }
+            TextField {
+                Layout.fillWidth: true
+                visible: appController.releaseType === "Custom"
+                maximumLength: 32
+                placeholderText: "Своя подпись • до 32 символов"
+                text: appController.customCaption
+                onTextEdited: appController.setCustomCaption(text)
+            }
+            Label {
+                visible: appController.releaseType === "Custom" && appController.numbered
+                text: "{n} — номер, например «Глава {n} из 12»"
+                color: root.parchment
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Switch {
+                visible: appController.releaseType !== "Episode" && appController.releaseType !== "Film"
+                text: "Нумеровать выпуски"
+                checked: appController.numbered
+                onToggled: appController.setNumbered(checked)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: appController.numbered
                 Label { text: "Обложки"; color: "#A99C89" }
                 ModeButton { text: "Одна за всех"; active: appController.artworkMode === "Shared"; Layout.fillWidth: true; onClicked: appController.setArtworkMode("Shared") }
                 ModeButton { text: "Разная для каждой"; active: appController.artworkMode === "PerEpisode"; Layout.fillWidth: true; onClicked: appController.setArtworkMode("PerEpisode") }
             }
             Label { text: "Символов: " + appController.title.length
 color: "#A99C89" }
-            SectionLabel { text: "Серии"; visible: appController.releaseType === "Episode" }
+            SectionLabel { text: "Диапазон номеров"; visible: appController.numbered }
             RowLayout {
-                visible: appController.releaseType === "Episode"
+                visible: appController.numbered
                 Layout.fillWidth: true
                 SpinBox { from: 0
 to: 9999
@@ -308,14 +343,13 @@ onValueModified: appController.setEndEpisode(value)
 Layout.fillWidth: true }
             }
             Label {
-                visible: appController.releaseType === "Episode"
-                text: (appController.releaseType === "Film" ? "Обложка фильма" : "Настраиваем обложку серии " + appController.previewEpisode) + "  •  к экспорту: " + (appController.endEpisode - appController.startEpisode + 1)
+                text: appController.releaseLabel + "  •  к экспорту: " + (appController.endEpisode - appController.startEpisode + 1)
                 color: root.parchment
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             SpinBox {
-                visible: appController.releaseType === "Episode" && appController.artworkMode === "PerEpisode"
+                visible: appController.numbered && appController.artworkMode === "PerEpisode"
                 from: appController.startEpisode
                 to: appController.endEpisode
                 value: appController.previewEpisode
@@ -327,11 +361,9 @@ Layout.fillWidth: true }
                 Layout.fillWidth: true
                 FrondaButton { text: "Выбрать файл"; Layout.fillWidth: true; onClicked: root.openImageDialog() }
             FrondaButton {
-                text: appController.releaseType === "Film"
-                      ? (appController.hasImage ? "Заменить обложку фильма" : "Из буфера для фильма")
-                      : appController.artworkMode === "Shared"
-                        ? (appController.hasImage ? "Заменить общую" : "Из буфера для всех")
-                        : (appController.hasImage ? "Заменить для серии " + appController.previewEpisode : "Из буфера для серии " + appController.previewEpisode)
+                text: !appController.numbered || appController.artworkMode === "Shared"
+                      ? (appController.hasImage ? "Заменить из буфера" : "Из буфера")
+                      : "Из буфера № " + appController.previewEpisode
                 Layout.fillWidth: true
                 onClicked: appController.pasteImage()
             }
@@ -398,6 +430,7 @@ fillMode: Image.PreserveAspectFit
 asynchronous: true
 visible: source !== "" }
                 Column {
+                    id: placeholder
                     anchors.centerIn: parent
                     visible: appController.previewUrl === ""
                     Label { text: "✦"
@@ -408,11 +441,11 @@ anchors.horizontalCenter: parent.horizontalCenter }
 color: "#A99C89"
 horizontalAlignment: Text.AlignHCenter }
                 }
-                SequentialAnimation on opacity {
+                SequentialAnimation {
                     running: !root.reduced && appController.previewUrl === ""
                     loops: Animation.Infinite
-                    NumberAnimation { from: 0.42; to: 1; duration: 1050; easing.type: Easing.InOutSine }
-                    NumberAnimation { from: 1; to: 0.42; duration: 1050; easing.type: Easing.InOutSine }
+                    NumberAnimation { target: placeholder; property: "opacity"; from: 0.42; to: 1; duration: 1050; easing.type: Easing.InOutSine }
+                    NumberAnimation { target: placeholder; property: "opacity"; from: 1; to: 0.42; duration: 1050; easing.type: Easing.InOutSine }
                 }
             }
         }
