@@ -3,7 +3,6 @@ name: FRONDA desktop builds
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ['v*']
 
 permissions:
@@ -11,10 +10,13 @@ permissions:
 
 jobs:
   build:
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -22,18 +24,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Windows build
+      - name: Install Windows dependencies
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           python -m venv .venv
-          .venv/Scripts/python -m pip install . -r requirements-dev.txt
+          .venv/Scripts/python -m pip install -e . -r requirements-dev.txt
           if ($LASTEXITCODE) { exit 1 }
-          .venv/Scripts/python -m pytest -q
-          if ($LASTEXITCODE) { exit 1 }
+      - name: Windows tests
+        if: runner.os == 'Windows'
+        run: .venv/Scripts/python -m pytest -q
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: |
           ./scripts/build.ps1
           Rename-Item 'release/FRONDA Cover Maker_portable.zip' 'FRONDA-Cover-Maker-Windows-x64.zip'
-          .venv/Scripts/python scripts/check-package.py
+
       - name: Apple Silicon build
         if: runner.os == 'macOS'
         run: |
@@ -41,7 +47,14 @@ jobs:
           zsh scripts/build-macos.sh
           .venv-macos/bin/python -m pip install -r requirements-dev.txt
           .venv-macos/bin/python -m pytest -q
-          .venv-macos/bin/python scripts/check-package.py
+      - name: Check packaged preview
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            .venv/Scripts/python scripts/check-package.py
+          else
+            .venv-macos/bin/python scripts/check-package.py
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ runner.os }}
